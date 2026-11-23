@@ -1,0 +1,427 @@
+import { createDescentEngine, tiers } from "./vendor/descent.js";
+
+const $ = (selector, parent = document) => parent.querySelector(selector);
+const root = $(".ds-root");
+const ocean = $("#ocean");
+const controls = $("#controls");
+const panel = $("#panel");
+const storageKey = "krillion-studio.games.v1";
+const sample = {
+  id: "first-dive",
+  name: "The Daily Dive",
+  timed: true,
+  questions: [
+    {
+      prompt: "Name a creature that lives in the ocean.",
+      answers: [
+        { text: "Shark", tier: "plankton" },
+        { text: "Octopus", tier: "rare" },
+        { text: "Krill", tier: "krillion" },
+      ],
+    },
+    {
+      prompt: "Name something you might find in a shipwreck.",
+      answers: [
+        { text: "Gold", tier: "schooler" },
+        { text: "Compass", tier: "deepcut" },
+      ],
+    },
+    {
+      prompt: "Name a fish that makes its own light.",
+      answers: [
+        { text: "Anglerfish", tier: "rare" },
+        { text: "Lanternfish", tier: "krillion" },
+      ],
+    },
+  ],
+};
+const escape = (value) =>
+  String(value).replace(
+    /[&<>"']/g,
+    (c) =>
+      ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[
+        c
+      ],
+  );
+const normalize = (value) =>
+  value.normalize("NFKC").trim().toLowerCase().replace(/\s+/g, " ");
+function readLibrary() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(storageKey));
+    if (
+      saved?.games?.length &&
+      saved.games.every(
+        (g) =>
+          typeof g.name === "string" &&
+          g.questions?.length &&
+          g.questions.every(
+            (q) =>
+              typeof q.prompt === "string" &&
+              q.answers?.length &&
+              q.answers.every(
+                (a) =>
+                  typeof a.text === "string" && Object.hasOwn(tiers, a.tier),
+              ),
+          ),
+      )
+    )
+      return saved;
+  } catch {
+    /* The starter also works when browser storage is unavailable. */
+  }
+  return { active: sample.id, games: [structuredClone(sample)] };
+}
+const library = readLibrary();
+let game =
+  library.games.find((g) => g.id === library.active) ?? library.games[0];
+let engine,
+  draft,
+  results = [],
+  phase,
+  interval,
+  roundStart,
+  remaining,
+  noticeTimer;
+function notify(message) {
+  $("#notice").textContent = message;
+  clearTimeout(noticeTimer);
+  noticeTimer = setTimeout(() => {
+    $("#notice").textContent = "";
+  }, 3200);
+}
+function persist() {
+  try {
+    localStorage.setItem(storageKey, JSON.stringify(library));
+    return true;
+  } catch {
+    notify("Browser storage unavailable. This dive lasts for this session.");
+    return false;
+  }
+}
+function setPhase(value) {
+  phase = root.dataset.phase = value;
+}
+function stopClock() {
+  clearInterval(interval);
+}
+function initSurface() {
+  stopClock();
+  engine?.destroy();
+  results = [];
+  setPhase("intro");
+  const count = game.questions.length;
+  engine = createDescentEngine(ocean, {
+    roundCount: count,
+    tagline: game.name.toUpperCase(),
+    subline:
+      count +
+      (count === 1 ? " prompt" : " prompts") +
+      (game.timed ? " · 25 seconds each" : " · untimed") +
+      " · rarer answers sink deeper",
+  });
+  engine.intro();
+  $(".ds-title").setAttribute("role", "heading");
+  $(".ds-title").setAttribute("aria-level", "1");
+  controls.innerHTML = `<section class="ds-intro"><div class="ds-intro-inner">
+    <details class="ds-howto"><summary>how to play</summary><ul><li>Type one answer for each prompt.</li><li>Every point sinks you 10 metres.</li><li>Edit this dive to set its questions, answers and rarity tiers.</li></ul></details>
+    <div class="intro-actions"><button class="edit-promo" data-action="edit"><small>Custom dive</small><span class="sprite"><img src="assets/gen/party/puffer-0.png" alt=""></span>Edit this dive</button>
+    <button class="ds-begin-btn" data-action="play" aria-label="Play custom dive · Begin descent">▼ BEGIN DESCENT ▼</button></div>
+    <div class="ds-intro-meta"><span>Custom dive #${String(library.games.indexOf(game) + 1).padStart(3, "0")}</span>
+    <div class="meta-actions"><button data-action="library">My dives</button><button data-action="new">New dive +</button></div></div></div></section>`;
+}
+function startRound() {
+  stopClock();
+  const index = results.length;
+  setPhase("preview");
+  controls.innerHTML = `<form class="ds-dock" autocomplete="off"><div class="ds-dock-inner">
+    <div class="ds-sonar-wrap"><div class="ds-sonar-scope"><div class="ds-sweep"></div></div><div class="ds-time-digits" aria-label="Time remaining">${game.timed ? 25 : "∞"}</div></div>
+    <div class="ds-input-col"><input class="ds-input" aria-label="Your answer" placeholder="type one answer…" maxlength="256" autocapitalize="off" spellcheck="false" enterkeyhint="send"><div class="ds-fuse"><div class="ds-fuse-fill"></div></div></div>
+    <button type="submit" class="ds-dive-btn" disabled>DIVE</button></div></form>`;
+  engine.descendToRound(index, game.questions[index].prompt, 1100);
+  const input = $(".ds-input");
+  const form = $(".ds-dock");
+  input.addEventListener("input", () => {
+    $(".ds-dive-btn").disabled = !input.value.trim();
+  });
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    if (phase !== "answering" || !input.value.trim()) return;
+    engine.submitFx(input.getBoundingClientRect());
+    submitAnswer(input.value.trim());
+  });
+  remaining = 25000;
+  const currentEngine = engine;
+  setTimeout(() => {
+    if (engine !== currentEngine || phase !== "preview") return;
+    setPhase("answering");
+    if (!panel.open && !matchMedia("(pointer: coarse)").matches)
+      input.focus({ preventScroll: true });
+    resumeClock();
+  }, 1150);
+}
+function resumeClock() {
+  if (phase !== "answering" || !game.timed || panel.open) return;
+  stopClock();
+  roundStart = performance.now();
+  const initial = remaining;
+  interval = setInterval(() => {
+    remaining = Math.max(0, initial - (performance.now() - roundStart));
+    $(".ds-time-digits").textContent = Math.ceil(remaining / 1000);
+    $(".ds-fuse-fill").style.transform = "scaleX(" + remaining / 25000 + ")";
+    engine.setUrgency(1 - remaining / 25000);
+    if (remaining === 0) submitAnswer($(".ds-input").value.trim());
+  }, 80);
+}
+function submitAnswer(raw) {
+  stopClock();
+  engine.setUrgency(0);
+  const q = game.questions[results.length];
+  const match = q.answers.find((a) => normalize(a.text) === normalize(raw));
+  const tier = match ? tiers[match.tier] : null;
+  const points = tier?.score ?? 0;
+  const total = results.reduce((sum, r) => sum + r.points, points);
+  const outcome = {
+    answerText: match?.text ?? raw,
+    tier: tier?.id ?? null,
+    points,
+    newScore: total,
+    sub:
+      tier?.blurb ??
+      (raw ? "Never made it onto the reef." : "The clock beat you to it."),
+  };
+  results.push(outcome);
+  setPhase("feedback");
+  controls.replaceChildren();
+  const currentEngine = engine;
+  engine.plunge(outcome, () => {
+    if (engine !== currentEngine || phase !== "feedback") return;
+    const finished = results.length === game.questions.length;
+    controls.innerHTML = `<div class="ds-next-wrap"><button class="ds-next-btn" data-action="${finished ? "finish" : "next"}">${finished ? "SURFACE ▲" : "DESCEND ▼"}</button></div>`;
+  });
+}
+function finish() {
+  engine.finale();
+  setPhase("done");
+  const total = results.reduce((sum, r) => sum + r.points, 0);
+  controls.innerHTML = `<section class="ds-done"><div class="ds-done-inner">
+    <div class="result-top"><span class="ds-done-krill">KRILLION</span><span>Custom dive #${String(library.games.indexOf(game) + 1).padStart(3, "0")} complete</span></div>
+    <div class="result-score" aria-label="Score ${total} of ${results.length * 100}"><strong>${total}</strong><span>-${(total * 10).toLocaleString()}m</span></div>
+    <div class="result-section"><h2>THE CATCH</h2><span>${escape(game.name)}</span></div>
+    ${results
+      .map(
+        (
+          r,
+          i,
+        ) => `<details class="catch"><summary><span>${i + 1}</span>${r.tier ? `<img src="assets/tiers/${r.tier}.png" width="22" height="22" alt="${escape(tiers[r.tier].name)}">` : "<span>—</span>"}<div><small>${escape(game.questions[i].prompt)}</small><strong>${escape(r.answerText || "No answer")}</strong></div><b style="color:var(--tier-${r.tier ?? "miss"})">${r.points}</b></summary>
+    <div class="accepted">${game.questions[i].answers.map((a) => `<p>${escape(a.text)} <span>${escape(tiers[a.tier].name)} · ${tiers[a.tier].score}</span></p>`).join("")}</div></details>`,
+      )
+      .join("")}
+    <div class="result-actions"><button class="btn-descend" data-action="replay">PLAY AGAIN</button><button class="btn-quiet" data-action="home">BACK TO SURFACE</button></div></div></section>`;
+}
+function openDialog(title, body, footer = "") {
+  stopClock();
+  panel.innerHTML = `<header><h2 id="panel-title">${title}</h2><button type="button" class="close" aria-label="Close dialog" data-action="close">×</button></header>${body}${footer}`;
+  if (!panel.open) panel.showModal();
+}
+function openLibrary() {
+  const rows = library.games
+    .map(
+      (
+        g,
+        i,
+      ) => `<div class="library-row"><div><h3>${escape(g.name)}</h3><p class="muted">${g.questions.length} prompt${g.questions.length === 1 ? "" : "s"} · ${g.timed ? "25s each" : "untimed"}</p></div>
+    <div class="library-actions"><button class="quiet" data-action="edit-saved" data-index="${i}">Edit</button><button class="small-action" data-action="play-saved" data-index="${i}">Play</button></div></div>`,
+    )
+    .join("");
+  openDialog(
+    "My dives",
+    `<div class="panel-body">${rows}</div>`,
+    '<footer><span class="muted">Saved in this browser</span><button class="primary" data-action="new">New dive +</button></footer>',
+  );
+}
+const blankQuestion = () => ({
+  prompt: "",
+  answers: [{ text: "", tier: "krillion" }],
+});
+function editGame(g) {
+  draft = g
+    ? structuredClone(g)
+    : {
+        id: crypto.randomUUID(),
+        name: "",
+        timed: true,
+        questions: [blankQuestion()],
+      };
+  renderEditor();
+}
+function renderEditor(focusSelector, scrollTop = 0) {
+  const questions = draft.questions
+    .map(
+      (q, i) => `<fieldset data-q="${i}"><legend>Prompt ${i + 1}</legend>
+    <label class="field">Question<textarea required maxlength="240" name="prompt" placeholder="Name something…">${escape(q.prompt)}</textarea></label>
+    <div class="answer-grid captions" aria-hidden="true"><span>Accepted answer</span><span>Rarity · points</span></div>
+    ${q.answers
+      .map(
+        (
+          a,
+          j,
+        ) => `<div class="answer-grid" data-a="${j}"><input name="answer" aria-label="Prompt ${i + 1}, answer ${j + 1}" required maxlength="120" value="${escape(a.text)}" placeholder="Type an answer">
+      <select name="tier" aria-label="Rarity of answer ${j + 1}">${Object.values(
+        tiers,
+      )
+        .map(
+          (t) =>
+            `<option value="${t.id}" ${a.tier === t.id ? "selected" : ""}>${escape(t.name)} · ${t.score}</option>`,
+        )
+        .join("")}</select>
+      ${q.answers.length > 1 ? `<button type="button" class="remove-answer" data-action="remove-answer" aria-label="Remove answer ${j + 1}">×</button>` : ""}</div>`,
+      )
+      .join("")}
+    <div class="edit-actions"><button type="button" class="text-btn" data-action="add-answer">+ Add answer</button>${draft.questions.length > 1 ? '<button type="button" class="text-btn remove-q" data-action="remove-question">Remove prompt</button>' : ""}</div></fieldset>`,
+    )
+    .join("");
+  openDialog(
+    "Dive editor",
+    `<form id="editor"><div class="panel-body"><label class="field">Dive title<input name="title" required maxlength="64" value="${escape(draft.name)}" placeholder="Give your dive a title"></label>
+    <label><input name="timed" type="checkbox" ${draft.timed ? "checked" : ""}> 25-second timer</label>${questions}
+    <button type="button" class="small-action" data-action="add-question">+ Add prompt</button></div>
+    <footer><button type="submit" class="quiet" value="save">Save dive</button><button type="submit" class="primary" value="play">Save &amp; play</button></footer></form>`,
+  );
+  $(".panel-body", panel).scrollTop = scrollTop;
+  if (focusSelector) $(focusSelector, panel)?.focus();
+}
+function readDraft() {
+  const form = $("#editor");
+  draft.name = form.elements.title.value;
+  draft.timed = form.elements.timed.checked;
+  draft.questions = [...form.querySelectorAll("fieldset")].map((el) => ({
+    prompt: $("textarea", el).value,
+    answers: [...el.querySelectorAll("[data-a]")].map((row) => ({
+      text: $("input", row).value,
+      tier: $("select", row).value,
+    })),
+  }));
+}
+function saveDraft(event) {
+  event.preventDefault();
+  readDraft();
+  const form = event.target;
+  for (const field of form.querySelectorAll("input[required],textarea")) {
+    field.value = field.value.trim();
+    if (!field.reportValidity()) return;
+  }
+  for (const group of form.querySelectorAll("fieldset")) {
+    const seen = new Set();
+    for (const field of group.querySelectorAll("[name=answer]")) {
+      const text = normalize(field.value);
+      if (seen.has(text)) {
+        field.setCustomValidity("Use a different answer for each rarity.");
+        field.reportValidity();
+        return;
+      }
+      seen.add(text);
+    }
+  }
+  readDraft();
+  const i = library.games.findIndex((g) => g.id === draft.id);
+  if (i === -1) library.games.push(draft);
+  else library.games[i] = draft;
+  game = draft;
+  library.active = game.id;
+  const saved = persist();
+  panel.close();
+  initSurface();
+  if (event.submitter?.value === "play") startRound();
+  else if (saved) notify("Dive saved.");
+}
+panel.addEventListener("submit", saveDraft);
+panel.addEventListener("input", (e) => {
+  if (e.target.setCustomValidity) e.target.setCustomValidity("");
+});
+panel.addEventListener("close", resumeClock);
+$("#menu").addEventListener("click", () => {
+  if (phase === "intro" || phase === "done") openLibrary();
+  else
+    openDialog(
+      "Dive menu",
+      '<div class="panel-body"><p>Return to the surface to leave this run.</p></div>',
+      '<footer><button class="quiet" data-action="home">Leave dive</button><button class="primary" data-action="close">Resume</button></footer>',
+    );
+});
+document.addEventListener("click", (e) => {
+  const button = e.target.closest("[data-action]");
+  if (!button) return;
+  const action = button.dataset.action;
+  const selected = library.games[Number(button.dataset.index)];
+  switch (action) {
+    case "close":
+      panel.close();
+      break;
+    case "library":
+      openLibrary();
+      break;
+    case "new":
+      editGame(null);
+      break;
+    case "edit":
+      editGame(game);
+      break;
+    case "edit-saved":
+      editGame(selected);
+      break;
+    case "play-saved":
+      game = selected;
+      library.active = game.id;
+      persist();
+      panel.close();
+      initSurface();
+      startRound();
+      break;
+    case "play":
+    case "next":
+      startRound();
+      break;
+    case "replay":
+      initSurface();
+      startRound();
+      break;
+    case "finish":
+      finish();
+      break;
+    case "home":
+      if (panel.open) panel.close();
+      initSurface();
+      break;
+    default: {
+      if (
+        ![
+          "add-question",
+          "remove-question",
+          "add-answer",
+          "remove-answer",
+        ].includes(action)
+      )
+        return;
+      readDraft();
+      const i = Number(button.closest("[data-q]")?.dataset.q);
+      let focus;
+      const scroll = $(".panel-body").scrollTop;
+      if (action === "add-question") {
+        draft.questions.push(blankQuestion());
+        focus = "fieldset:last-of-type textarea";
+      }
+      if (action === "remove-question") draft.questions.splice(i, 1);
+      if (action === "add-answer") {
+        draft.questions[i].answers.push({ text: "", tier: "rare" });
+        focus = `[data-q="${i}"] [data-a="${draft.questions[i].answers.length - 1}"] input`;
+      }
+      if (action === "remove-answer")
+        draft.questions[i].answers.splice(
+          Number(button.closest("[data-a]").dataset.a),
+          1,
+        );
+      renderEditor(focus, scroll);
+    }
+  }
+});
+initSurface();
