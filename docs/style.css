@@ -562,3 +562,7 @@ legend {
 .ds-intro-meta button {
   min-height: 25px;
 }
+
+.hide-edit .edit-promo {
+  display: none;
+}

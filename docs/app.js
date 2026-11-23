@@ -72,6 +72,7 @@ function readLibrary() {
   return { active: sample.id, games: [structuredClone(sample)] };
 }
 const library = readLibrary();
+root.classList.toggle("hide-edit", Boolean(library.hideEdit));
 let game =
   library.games.find((g) => g.id === library.active) ?? library.games[0];
 let engine,
@@ -127,7 +128,7 @@ function initSurface() {
     <div class="intro-actions"><button class="edit-promo" data-action="edit"><small>Custom dive</small><span class="sprite"><img src="assets/gen/party/puffer-0.png" alt=""></span>Edit this dive</button>
     <button class="ds-begin-btn" data-action="play" aria-label="Play custom dive · Begin descent">▼ BEGIN DESCENT ▼</button></div>
     <div class="ds-intro-meta"><span>Custom dive #${String(library.games.indexOf(game) + 1).padStart(3, "0")}</span>
-    <div class="meta-actions"><button data-action="library">My dives</button><button data-action="new">New dive +</button></div></div></div></section>`;
+    <div class="meta-actions"><button data-action="settings">Settings</button><button data-action="library">My dives</button><button data-action="new">New dive +</button></div></div></div></section>`;
 }
 function startRound() {
   stopClock();
@@ -223,6 +224,15 @@ function openDialog(title, body, footer = "") {
   panel.innerHTML = `<header><h2 id="panel-title">${title}</h2><button type="button" class="close" aria-label="Close dialog" data-action="close">×</button></header>${body}${footer}`;
   if (!panel.open) panel.showModal();
 }
+function openSettings() {
+  openDialog("Settings", `<div class="panel-body"><label><input id="hide-edit" type="checkbox" ${library.hideEdit ? "checked" : ""}> Hide “Edit this dive” button</label></div>`);
+}
+panel.addEventListener("change", (event) => {
+  if (event.target.id !== "hide-edit") return;
+  library.hideEdit = event.target.checked;
+  root.classList.toggle("hide-edit", library.hideEdit);
+  persist();
+});
 function openLibrary() {
   const rows = library.games
     .map(
@@ -356,6 +366,9 @@ document.addEventListener("click", (e) => {
   switch (action) {
     case "close":
       panel.close();
+      break;
+    case "settings":
+      openSettings();
       break;
     case "library":
       openLibrary();
