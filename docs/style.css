@@ -566,3 +566,12 @@ legend {
 .hide-edit .edit-promo {
   display: none;
 }
+.presentation .author-only,
+.presentation .edit-promo,
+.presentation .meta-actions {
+  display: none;
+}
+.settings-list {
+  display: grid;
+  gap: 12px;
+}

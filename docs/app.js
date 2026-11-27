@@ -73,6 +73,12 @@ function readLibrary() {
 }
 const library = readLibrary();
 root.classList.toggle("hide-edit", Boolean(library.hideEdit));
+const studioTitle = document.title;
+function applyPresentation() {
+  root.classList.toggle("presentation", Boolean(library.presentation));
+  document.title = library.presentation ? "Krillion" : studioTitle;
+}
+applyPresentation();
 let game =
   library.games.find((g) => g.id === library.active) ?? library.games[0];
 let engine,
@@ -124,10 +130,10 @@ function initSurface() {
   $(".ds-title").setAttribute("role", "heading");
   $(".ds-title").setAttribute("aria-level", "1");
   controls.innerHTML = `<section class="ds-intro"><div class="ds-intro-inner">
-    <details class="ds-howto"><summary>how to play</summary><ul><li>Type one answer for each prompt.</li><li>Every point sinks you 10 metres.</li><li>Edit this dive to set its questions, answers and rarity tiers.</li></ul></details>
+    <details class="ds-howto"><summary>how to play</summary><ul><li>Type one answer for each prompt.</li><li>Every point sinks you 10 metres.</li><li class="author-only">Edit this dive to set its questions, answers and rarity tiers.</li></ul></details>
     <div class="intro-actions"><button class="edit-promo" data-action="edit"><small>Custom dive</small><span class="sprite"><img src="assets/gen/party/puffer-0.png" alt=""></span>Edit this dive</button>
-    <button class="ds-begin-btn" data-action="play" aria-label="Play custom dive · Begin descent">▼ BEGIN DESCENT ▼</button></div>
-    <div class="ds-intro-meta"><span>Custom dive #${String(library.games.indexOf(game) + 1).padStart(3, "0")}</span>
+    <button class="ds-begin-btn" data-action="play" aria-label="Play · Begin descent">▼ BEGIN DESCENT ▼</button></div>
+    <div class="ds-intro-meta"><span><span class="author-only">Custom </span>Dive #${String(library.games.indexOf(game) + 1).padStart(3, "0")}</span>
     <div class="meta-actions"><button data-action="settings">Settings</button><button data-action="library">My dives</button><button data-action="new">New dive +</button></div></div></div></section>`;
 }
 function startRound() {
@@ -205,7 +211,7 @@ function finish() {
   setPhase("done");
   const total = results.reduce((sum, r) => sum + r.points, 0);
   controls.innerHTML = `<section class="ds-done"><div class="ds-done-inner">
-    <div class="result-top"><span class="ds-done-krill">KRILLION</span><span>Custom dive #${String(library.games.indexOf(game) + 1).padStart(3, "0")} complete</span></div>
+    <div class="result-top"><span class="ds-done-krill">KRILLION</span><span><span class="author-only">Custom </span>Dive #${String(library.games.indexOf(game) + 1).padStart(3, "0")} complete</span></div>
     <div class="result-score" aria-label="Score ${total} of ${results.length * 100}"><strong>${total}</strong><span>-${(total * 10).toLocaleString()}m</span></div>
     <div class="result-section"><h2>THE CATCH</h2><span>${escape(game.name)}</span></div>
     ${results
@@ -225,9 +231,15 @@ function openDialog(title, body, footer = "") {
   if (!panel.open) panel.showModal();
 }
 function openSettings() {
-  openDialog("Settings", `<div class="panel-body"><label><input id="hide-edit" type="checkbox" ${library.hideEdit ? "checked" : ""}> Hide “Edit this dive” button</label></div>`);
+  openDialog("Settings", `<div class="panel-body settings-list"><label><input id="presentation" type="checkbox" ${library.presentation ? "checked" : ""}> Presentation mode · hide Studio branding and controls</label><label><input id="hide-edit" type="checkbox" ${library.hideEdit ? "checked" : ""}> Hide “Edit this dive” button</label></div>`);
 }
 panel.addEventListener("change", (event) => {
+  if (event.target.id === "presentation") {
+    library.presentation = event.target.checked;
+    applyPresentation();
+    persist();
+    return;
+  }
   if (event.target.id !== "hide-edit") return;
   library.hideEdit = event.target.checked;
   root.classList.toggle("hide-edit", library.hideEdit);
@@ -350,7 +362,10 @@ panel.addEventListener("input", (e) => {
 });
 panel.addEventListener("close", resumeClock);
 $("#menu").addEventListener("click", () => {
-  if (phase === "intro" || phase === "done") openLibrary();
+  if (phase === "intro" || phase === "done") {
+    if (library.presentation) openSettings();
+    else openLibrary();
+  }
   else
     openDialog(
       "Dive menu",

@@ -6,6 +6,8 @@ Build and play custom Krillion dives in your browser. Choose **Edit this dive** 
 
 ## Local preview
 
+For a worked example, read the [guide to custom Krillion questions and marketing videos](https://mindlesstruffle.github.io/krillion-studio/custom-krillion-guide/).
+
 Run preview.cmd on Windows, or run the following command from the repository root. Open http://127.0.0.1:8765/.
 
 ```sh
