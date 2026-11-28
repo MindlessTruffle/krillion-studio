@@ -45,6 +45,38 @@ const escape = (value) =>
   );
 const normalize = (value) =>
   value.normalize("NFKC").trim().toLowerCase().replace(/\s+/g, " ");
+// Optimal string alignment distance also counts swapped neighbors as one typo.
+function typoDistance(left, right) {
+  const a = Array.from(left), b = Array.from(right);
+  let previous = Array.from({ length: b.length + 1 }, (_, j) => j);
+  let older;
+  for (let i = 1; i <= a.length; i++) {
+    const row = [i];
+    for (let j = 1; j <= b.length; j++) {
+      row[j] = Math.min(previous[j] + 1, row[j - 1] + 1,
+        previous[j - 1] + Number(a[i - 1] !== b[j - 1]));
+      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1])
+        row[j] = Math.min(row[j], older[j - 2] + 1);
+    }
+    older = previous;
+    previous = row;
+  }
+  return previous[b.length];
+}
+function closestAnswer(input, answers) {
+  if (input.length < 3 || !/\p{L}/u.test(input)) return null;
+  let best = null, bestDistance = Infinity;
+  for (const answer of answers) {
+    const text = normalize(answer.text);
+    const limit = Math.min(input.length, text.length) >= 8 ? 2 : 1;
+    if (text.length < 4 || Math.abs(text.length - input.length) > limit) continue;
+    const distance = typoDistance(input, text);
+    if (distance > limit || distance > bestDistance) continue;
+    best = distance === bestDistance ? null : answer;
+    bestDistance = distance;
+  }
+  return best;
+}
 function readLibrary() {
   try {
     const saved = JSON.parse(localStorage.getItem(storageKey));
@@ -140,14 +172,16 @@ function startRound() {
   stopClock();
   const index = results.length;
   setPhase("preview");
-  controls.innerHTML = `<form class="ds-dock" autocomplete="off"><div class="ds-dock-inner">
+  controls.innerHTML = `<div id="answer-correction" class="ds-correction" role="status" aria-live="polite" aria-atomic="true"></div><form class="ds-dock" autocomplete="off"><div class="ds-dock-inner">
     <div class="ds-sonar-wrap"><div class="ds-sonar-scope"><div class="ds-sweep"></div></div><div class="ds-time-digits" aria-label="Time remaining">${game.timed ? 25 : "∞"}</div></div>
-    <div class="ds-input-col"><input class="ds-input" aria-label="Your answer" placeholder="type one answer…" maxlength="256" autocapitalize="off" spellcheck="false" enterkeyhint="send"><div class="ds-fuse"><div class="ds-fuse-fill"></div></div></div>
+    <div class="ds-input-col"><input class="ds-input" aria-label="Your answer" placeholder="type one answer…" maxlength="256" autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="send"><div class="ds-fuse"><div class="ds-fuse-fill"></div></div></div>
     <button type="submit" class="ds-dive-btn" disabled>DIVE</button></div></form>`;
   engine.descendToRound(index, game.questions[index].prompt, 1100);
   const input = $(".ds-input");
   const form = $(".ds-dock");
   input.addEventListener("input", () => {
+    $("#answer-correction").replaceChildren();
+    input.removeAttribute("aria-describedby");
     $(".ds-dive-btn").disabled = !input.value.trim();
   });
   form.addEventListener("submit", (event) => {
@@ -176,14 +210,26 @@ function resumeClock() {
     $(".ds-time-digits").textContent = Math.ceil(remaining / 1000);
     $(".ds-fuse-fill").style.transform = "scaleX(" + remaining / 25000 + ")";
     engine.setUrgency(1 - remaining / 25000);
-    if (remaining === 0) submitAnswer($(".ds-input").value.trim());
+    if (remaining === 0) submitAnswer($(".ds-input").value.trim(), true);
   }, 80);
 }
-function submitAnswer(raw) {
+function submitAnswer(raw, timedOut = false) {
+  const q = game.questions[results.length];
+  const input = normalize(raw);
+  let match = q.answers.find((a) => normalize(a.text) === input);
+  if (!match) {
+    match = closestAnswer(input, q.answers);
+    if (match && !timedOut && library.previewCorrections !== false) {
+      const field = $(".ds-input");
+      field.value = match.text;
+      field.setAttribute("aria-describedby", "answer-correction");
+      $("#answer-correction").innerHTML = `<div class="ds-preview-pill ds-px ds-correction-panel"><span class="ds-correction-change">“${escape(raw)}” <span class="ds-correction-arrow">→</span> <b>“${escape(match.text)}”</b></span><span class="ds-correction-hint">submit again to confirm · or edit</span></div>`;
+      field.focus({ preventScroll: true });
+      return;
+    }
+  }
   stopClock();
   engine.setUrgency(0);
-  const q = game.questions[results.length];
-  const match = q.answers.find((a) => normalize(a.text) === normalize(raw));
   const tier = match ? tiers[match.tier] : null;
   const points = tier?.score ?? 0;
   const total = results.reduce((sum, r) => sum + r.points, points);
@@ -231,9 +277,14 @@ function openDialog(title, body, footer = "") {
   if (!panel.open) panel.showModal();
 }
 function openSettings() {
-  openDialog("Settings", `<div class="panel-body settings-list"><label><input id="presentation" type="checkbox" ${library.presentation ? "checked" : ""}> Presentation mode · hide Studio branding and controls</label><label><input id="hide-edit" type="checkbox" ${library.hideEdit ? "checked" : ""}> Hide “Edit this dive” button</label></div>`);
+  openDialog("Settings", `<div class="panel-body settings-list"><label><input id="preview-corrections" type="checkbox" ${library.previewCorrections !== false ? "checked" : ""}> Preview answer corrections before scoring</label><label><input id="presentation" type="checkbox" ${library.presentation ? "checked" : ""}> Presentation mode · hide Studio branding and controls</label><label><input id="hide-edit" type="checkbox" ${library.hideEdit ? "checked" : ""}> Hide “Edit this dive” button</label></div>`);
 }
 panel.addEventListener("change", (event) => {
+  if (event.target.id === "preview-corrections") {
+    library.previewCorrections = event.target.checked;
+    persist();
+    return;
+  }
   if (event.target.id === "presentation") {
     library.presentation = event.target.checked;
     applyPresentation();
