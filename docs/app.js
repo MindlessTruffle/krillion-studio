@@ -296,6 +296,76 @@ panel.addEventListener("change", (event) => {
   root.classList.toggle("hide-edit", library.hideEdit);
   persist();
 });
+const maxShareLength = 8000;
+const maxImportBytes = 5 * 1024 * 1024;
+let incomingDive;
+
+function diveFile({ name, timed, questions }) {
+  return JSON.stringify({ format: "krillion-dive", version: 1, name, timed, questions });
+}
+
+function openShare(g, index) {
+  const bytes = new TextEncoder().encode(diveFile(g));
+  let link = "";
+  if (bytes.length < maxShareLength) {
+    const encoded = btoa(String.fromCharCode(...bytes))
+      .replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
+    const url = new URL(location.href);
+    url.search = "";
+    url.hash = "dive=" + encoded;
+    if (url.href.length <= maxShareLength) link = url.href;
+  }
+  openDialog("Share dive", `<div class="panel-body"><h3>${escape(g.name)}</h3>
+    ${link ? '<p>Send a snapshot of your questions and answers.</p><label class="field">Share link<input id="share-url" readonly></label><button class="quiet" data-action="copy-link">Copy link</button><span id="copy-status" role="status"></span>' : '<p>This dive is too long for a share link. Export the file and send it to your friend.</p>'}</div>`,
+    `<footer><button class="quiet" data-action="library">Back</button><button class="primary" data-action="export" data-index="${index}">Export file</button></footer>`);
+  if (link) $("#share-url").value = link;
+}
+
+function previewImport(raw) {
+  const data = JSON.parse(raw);
+  const validText = (s, max) => typeof s === "string" && s.trim() && s.length <= max;
+  if (data?.format !== "krillion-dive" || data.version !== 1 ||
+      !validText(data.name, 64) || typeof data.timed !== "boolean" ||
+      !Array.isArray(data.questions) || !data.questions.length) throw Error();
+  const questions = data.questions.map(q => {
+    if (!validText(q?.prompt, 240) || !Array.isArray(q.answers) || !q.answers.length) throw Error();
+    const seen = new Set();
+    const answers = q.answers.map(a => {
+      if (!validText(a?.text, 120) || typeof a.tier !== "string" ||
+          !Object.hasOwn(tiers, a.tier) || seen.has(normalize(a.text))) throw Error();
+      seen.add(normalize(a.text));
+      return { text: a.text.trim(), tier: a.tier };
+    });
+    return { prompt: q.prompt.trim(), answers };
+  });
+  incomingDive = { id: crypto.randomUUID(), name: data.name.trim(), timed: data.timed, questions };
+  openDialog("Import dive", `<div class="panel-body"><h3>${escape(incomingDive.name)}</h3>
+    <p>${questions.length} prompt${questions.length === 1 ? "" : "s"} · ${data.timed ? "25s each" : "untimed"}</p><p>Save a new copy to My dives.</p></div>`,
+    '<footer><button class="quiet" data-action="close">Cancel</button><button class="primary" data-action="accept-import">Save &amp; play</button></footer>');
+}
+
+function importError() {
+  incomingDive = null;
+  openDialog("Import failed", '<div class="panel-body">Use a complete Studio share link or an exported dive JSON file under 5 MB.</div>',
+    '<footer><button class="quiet" data-action="library">My dives</button></footer>');
+}
+panel.addEventListener("change", async event => {
+  if (event.target.id !== "import-file") return;
+  const file = event.target.files[0];
+  if (!file) return;
+  try {
+    if (file.size > maxImportBytes) throw Error();
+    previewImport(await file.text());
+  } catch { importError(); }
+});
+function openSharedLink() {
+  if (!location.hash.startsWith("#dive=")) return;
+  try {
+    if (location.hash.length > maxShareLength) throw Error();
+    const binary = atob(location.hash.slice(6).replaceAll("-", "+").replaceAll("_", "/"));
+    previewImport(new TextDecoder("utf-8", {fatal:true}).decode(Uint8Array.from(binary, c => c.charCodeAt(0))));
+  } catch { importError(); }
+}
 function openLibrary() {
   const rows = library.games
     .map(
@@ -303,13 +373,13 @@ function openLibrary() {
         g,
         i,
       ) => `<div class="library-row"><div><h3>${escape(g.name)}</h3><p class="muted">${g.questions.length} prompt${g.questions.length === 1 ? "" : "s"} · ${g.timed ? "25s each" : "untimed"}</p></div>
-    <div class="library-actions"><button class="quiet" data-action="edit-saved" data-index="${i}">Edit</button><button class="small-action" data-action="play-saved" data-index="${i}">Play</button></div></div>`,
+    <div class="library-actions"><button class="quiet" data-action="share" data-index="${i}">Share</button><button class="quiet" data-action="edit-saved" data-index="${i}">Edit</button><button class="small-action" data-action="play-saved" data-index="${i}">Play</button></div></div>`,
     )
     .join("");
   openDialog(
     "My dives",
     `<div class="panel-body">${rows}</div>`,
-    '<footer><span class="muted">Saved in this browser</span><button class="primary" data-action="new">New dive +</button></footer>',
+    '<footer><input id="import-file" type="file" accept=".json,application/json" hidden><button class="quiet" data-action="import">Import file</button><button class="primary" data-action="new">New dive +</button></footer>',
   );
 }
 const blankQuestion = () => ({
@@ -448,6 +518,42 @@ document.addEventListener("click", (e) => {
     case "edit-saved":
       editGame(selected);
       break;
+    case "share":
+      openShare(selected, Number(button.dataset.index));
+      break;
+    case "copy-link": {
+      const input = $("#share-url");
+      input.select();
+      navigator.clipboard?.writeText(input.value).then(
+        () => { if ($("#copy-status")) $("#copy-status").textContent = " Link copied."; },
+        () => { if ($("#copy-status")) $("#copy-status").textContent = " Copy the selected link."; }
+      );
+      break;
+    }
+    case "export": {
+      const url = URL.createObjectURL(new Blob([diveFile(selected)], {type:"application/json"}));
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = (selected.name.replace(/[^\p{L}\p{N} _-]/gu, "").trim() || "krillion-dive") + ".json";
+      anchor.click();
+      setTimeout(() => URL.revokeObjectURL(url), 30000);
+      break;
+    }
+    case "import":
+      $("#import-file").click();
+      break;
+    case "accept-import":
+      if (!incomingDive) break;
+      game = incomingDive;
+      incomingDive = null;
+      library.games.push(game);
+      library.active = game.id;
+      persist();
+      if (location.hash.startsWith("#dive=")) history.replaceState(null, "", location.pathname + location.search);
+      panel.close();
+      initSurface();
+      startRound();
+      break;
     case "play-saved":
       game = selected;
       library.active = game.id;
@@ -504,3 +610,5 @@ document.addEventListener("click", (e) => {
   }
 });
 initSurface();
+openSharedLink();
+window.addEventListener("hashchange", openSharedLink);

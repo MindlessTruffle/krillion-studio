@@ -2,7 +2,7 @@
 
 Build and play custom Krillion dives in your browser. Choose **Edit this dive** to change the starter or **New dive** to start fresh. Enter prompts, accepted answers, and rarity tiers, then choose **Save & play**. Turn off the 25-second timer when staging marketing captures.
 
-**My dives** lists games saved in this browser on this origin. The Pages site serves the editor and starter dive. Custom games stay in local browser storage.
+**My dives** lists games saved in this browser on this origin. The Pages site serves the editor and starter dive. Custom games stay in local browser storage. Choose **Share → Copy link** to send a playable snapshot, or **Export file** for a backup. Recipients can use **My dives → Import file** and **Save & play** to add a separate copy.
 
 ## Local preview
 
